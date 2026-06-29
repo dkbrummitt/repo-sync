@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/delicia/repo-sync/internal/config"
-	"github.com/delicia/repo-sync/internal/prompt"
+	"github.com/dkbrummitt/repo-sync/internal/config"
+	"github.com/dkbrummitt/repo-sync/internal/prompt"
 )
 
 func TestSyncFile_NewFile(t *testing.T) {

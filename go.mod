@@ -1,4 +1,4 @@
-module github.com/delicia/repo-sync
+module github.com/dkbrummitt/repo-sync
 
 go 1.26.4
 

@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/delicia/repo-sync/internal/config"
-	"github.com/delicia/repo-sync/internal/git"
-	"github.com/delicia/repo-sync/internal/prompt"
-	"github.com/delicia/repo-sync/internal/sync"
+	"github.com/dkbrummitt/repo-sync/internal/config"
+	"github.com/dkbrummitt/repo-sync/internal/git"
+	"github.com/dkbrummitt/repo-sync/internal/prompt"
+	"github.com/dkbrummitt/repo-sync/internal/sync"
 )
 
 func main() {

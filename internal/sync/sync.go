@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/delicia/repo-sync/internal/config"
-	"github.com/delicia/repo-sync/internal/git"
-	"github.com/delicia/repo-sync/internal/prompt"
+	"github.com/dkbrummitt/repo-sync/internal/config"
+	"github.com/dkbrummitt/repo-sync/internal/git"
+	"github.com/dkbrummitt/repo-sync/internal/prompt"
 )
 
 // SyncManager coordinates the sync process.
