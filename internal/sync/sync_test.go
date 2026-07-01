@@ -335,6 +335,129 @@ func TestHasChangesToSync(t *testing.T) {
 	}
 }
 
+func TestSyncDirectorySkipsNodeModules(t *testing.T) {
+	tempDir := t.TempDir()
+	srcDir := filepath.Join(tempDir, "src")
+	dstDir := filepath.Join(tempDir, "dst")
+
+	err := os.MkdirAll(filepath.Join(srcDir, "node_modules", ".bin"), 0755)
+	if err != nil {
+		t.Fatalf("failed to create src directories: %v", err)
+	}
+	err = os.WriteFile(filepath.Join(srcDir, "index.ts"), []byte("export {}"), 0644)
+	if err != nil {
+		t.Fatalf("failed to write src file: %v", err)
+	}
+	err = os.Symlink("../../missing.js", filepath.Join(srcDir, "node_modules", ".bin", "broken-link"))
+	if err != nil {
+		t.Fatalf("failed to create broken symlink: %v", err)
+	}
+
+	cfg := &config.Config{
+		OverwritePolicy: "overwrite",
+		CleanPolicy:     "clean",
+	}
+	sm := NewSyncManager(cfg, nil, nil, ioWriterForTest())
+
+	overwriteAll := false
+	err = sm.syncDirectory(srcDir, dstDir, "root", &overwriteAll)
+	if err != nil {
+		t.Fatalf("syncDirectory failed: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(dstDir, "index.ts")); err != nil {
+		t.Fatalf("expected index.ts to be copied: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dstDir, "node_modules")); !os.IsNotExist(err) {
+		t.Fatal("expected node_modules to be skipped")
+	}
+}
+
 func ioWriterForTest() *bytes.Buffer {
 	return &bytes.Buffer{}
+}
+
+func TestRunLocal(t *testing.T) {
+	tempDir := t.TempDir()
+	sourceRoot := filepath.Join(tempDir, "source")
+	destRoot := filepath.Join(tempDir, "dest")
+
+	srcDir := filepath.Join(sourceRoot, "pkg")
+	dstDir := filepath.Join(destRoot, "imported")
+	err := os.MkdirAll(srcDir, 0755)
+	if err != nil {
+		t.Fatalf("failed to create source directory: %v", err)
+	}
+	err = os.WriteFile(filepath.Join(srcDir, "file.txt"), []byte("synced content"), 0644)
+	if err != nil {
+		t.Fatalf("failed to write source file: %v", err)
+	}
+
+	cfg := &config.Config{
+		Mode:            "local",
+		SourceDir:       sourceRoot,
+		DestDir:         destRoot,
+		OverwritePolicy: "overwrite",
+		CleanPolicy:     "clean",
+		Mappings: []config.Mapping{
+			{Source: "pkg", Dest: "imported"},
+		},
+	}
+
+	sm := NewSyncManager(cfg, nil, nil, ioWriterForTest())
+	err = sm.Run()
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+
+	data, err := os.ReadFile(filepath.Join(dstDir, "file.txt"))
+	if err != nil {
+		t.Fatalf("expected synced file: %v", err)
+	}
+	if string(data) != "synced content" {
+		t.Errorf("unexpected file content: %q", string(data))
+	}
+}
+
+func TestRunLocalNoChanges(t *testing.T) {
+	tempDir := t.TempDir()
+	sourceRoot := filepath.Join(tempDir, "source")
+	destRoot := filepath.Join(tempDir, "dest")
+	pkgDir := filepath.Join(sourceRoot, "pkg")
+	importedDir := filepath.Join(destRoot, "imported")
+
+	content := []byte("already synced")
+	err := os.MkdirAll(pkgDir, 0755)
+	if err != nil {
+		t.Fatalf("failed to create source directory: %v", err)
+	}
+	err = os.WriteFile(filepath.Join(pkgDir, "file.txt"), content, 0644)
+	if err != nil {
+		t.Fatalf("failed to write source file: %v", err)
+	}
+	err = os.MkdirAll(importedDir, 0755)
+	if err != nil {
+		t.Fatalf("failed to create destination directory: %v", err)
+	}
+	err = os.WriteFile(filepath.Join(importedDir, "file.txt"), content, 0644)
+	if err != nil {
+		t.Fatalf("failed to write destination file: %v", err)
+	}
+
+	cfg := &config.Config{
+		Mode:            "local",
+		SourceDir:       sourceRoot,
+		DestDir:         destRoot,
+		OverwritePolicy: "overwrite",
+		CleanPolicy:     "clean",
+		Mappings: []config.Mapping{
+			{Source: "pkg", Dest: "imported"},
+		},
+	}
+
+	sm := NewSyncManager(cfg, nil, nil, ioWriterForTest())
+	err = sm.Run()
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
 }

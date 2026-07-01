@@ -118,7 +118,7 @@ func TestMergeFlags(t *testing.T) {
 		CleanPolicy:     "prompt",
 	}
 
-	err := MergeFlags(cfg, "", "main", "git@github.com:new/dest.git", "", "custom sync", "skip", "clean", false, true, true, "a:b")
+	err := MergeFlags(cfg, "", "main", "", "git@github.com:new/dest.git", "", "", "custom sync", "skip", "clean", false, false, true, true, "a:b")
 	if err != nil {
 		t.Fatalf("failed to merge flags: %v", err)
 	}
@@ -155,7 +155,7 @@ func TestMergeFlags(t *testing.T) {
 		OverwritePolicy: "prompt",
 		CleanPolicy:     "prompt",
 	}
-	err = MergeFlags(cfg2, "", "", "", "", "", "", "", true, false, false, "")
+	err = MergeFlags(cfg2, "", "", "", "", "", "", "", "", "", false, true, false, false, "")
 	if err != nil {
 		t.Fatalf("failed to merge: %v", err)
 	}
@@ -167,5 +167,104 @@ func TestMergeFlags(t *testing.T) {
 	}
 	if cfg2.CleanPolicy != "keep" {
 		t.Errorf("expected non-interactive clean policy to default to keep, got %q", cfg2.CleanPolicy)
+	}
+}
+
+func TestValidateLocal(t *testing.T) {
+	cfg := &Config{
+		Mode:            "local",
+		OverwritePolicy: "overwrite",
+		CleanPolicy:     "clean",
+		Mappings: []Mapping{
+			{Source: "src/", Dest: "dest/"},
+		},
+	}
+
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("expected error when source_dir is missing")
+	}
+
+	cfg.SourceDir = t.TempDir()
+	err = cfg.Validate()
+	if err != nil {
+		t.Fatalf("expected valid local config, got %v", err)
+	}
+	if cfg.DestDir != "." {
+		t.Errorf("expected dest_dir to default to '.', got %q", cfg.DestDir)
+	}
+}
+
+func TestValidateRemote(t *testing.T) {
+	cfg := &Config{
+		Mode:            "remote",
+		OverwritePolicy: "prompt",
+		CleanPolicy:     "prompt",
+		Mappings: []Mapping{
+			{Source: "src/", Dest: "dest/"},
+		},
+	}
+
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("expected error when repos are missing")
+	}
+
+	cfg.SourceRepo = "git@github.com:foo/source.git"
+	cfg.DestRepo = "git@github.com:bar/dest.git"
+	err = cfg.Validate()
+	if err != nil {
+		t.Fatalf("expected valid remote config, got %v", err)
+	}
+}
+
+func TestLoadConfigLocalMode(t *testing.T) {
+	tempDir := t.TempDir()
+	configPath := filepath.Join(tempDir, "config.yaml")
+
+	yamlContent := `
+mode: local
+source_dir: "../source-repo"
+dest_dir: "."
+overwrite_policy: overwrite
+clean_policy: clean
+non_interactive: true
+mappings:
+  - source: "shared/"
+    dest: "vendor/shared/"
+`
+	err := os.WriteFile(configPath, []byte(yamlContent), 0644)
+	if err != nil {
+		t.Fatalf("failed to write config file: %v", err)
+	}
+
+	cfg, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("failed to load config: %v", err)
+	}
+
+	if !cfg.IsLocal() {
+		t.Errorf("expected local mode, got %q", cfg.Mode)
+	}
+	if cfg.SourceDir != "../source-repo" {
+		t.Errorf("unexpected source_dir: %q", cfg.SourceDir)
+	}
+	if !cfg.NonInteractive {
+		t.Error("expected non_interactive to be true")
+	}
+}
+
+func TestValidateInvalidMode(t *testing.T) {
+	cfg := &Config{
+		Mode:            "hybrid",
+		OverwritePolicy: "overwrite",
+		CleanPolicy:     "clean",
+		Mappings: []Mapping{
+			{Source: "src/", Dest: "dest/"},
+		},
+	}
+
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected error for invalid mode")
 	}
 }

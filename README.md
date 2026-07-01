@@ -1,8 +1,10 @@
 # `repo-sync`
 
-A Golang command-line tool to selectively sync/copy specific files and directories from a source Git repository to a destination Git repository. 
+A Golang command-line tool to selectively sync/copy specific files and directories from a source Git repository to a destination Git repository.
 
 It preserves file permissions, handles file conflict resolution (skip vs. overwrite) interactively or programmatically, and asks for deletion confirmations when files or directories are deleted from the source. It pushes changes to a new sync branch on the destination repo so you can easily review changes and open a Pull Request. Alternatively, you can configure it to push changes directly to the destination branch (e.g. main/master).
+
+**Local mode** copies from filesystem paths into a local repo without clone, commit, or push — useful when a wrapper script handles follow-up steps (for example `yarn install`) before a single manual PR.
 
 ---
 
@@ -13,6 +15,7 @@ It preserves file permissions, handles file conflict resolution (skip vs. overwr
 - **Interactive Conflict Management:** Prompted choices (yes/no/all) when destination files exist with different contents.
 - **Orphan File Handling:** Prompts to clean up/delete orphaned files/directories in destination if they were deleted/renamed in the source.
 - **Automation Friendly:** A `--non-interactive` mode translates prompts to robust default choices suitable for CI/CD pipelines.
+- **Local Mode:** Copy from local checkout directories without cloning or pushing. Skips `.git`, `node_modules`, `build`, `coverage`, `terraform`, and symlinks during directory walks.
 
 ---
 
@@ -21,16 +24,19 @@ It preserves file permissions, handles file conflict resolution (skip vs. overwr
 Ensure Go 1.21+ is installed. You can compile the binary for your current environment or cross-compile for other operating systems and CPU architectures using Go's build-time environment variables:
 
 ### Mac M-Series (Apple Silicon)
+
 ```bash
 GOOS=darwin GOARCH=arm64 go build -o repo-sync ./cmd/repo-sync
 ```
 
 ### Mac Intel
+
 ```bash
 GOOS=darwin GOARCH=amd64 go build -o repo-sync ./cmd/repo-sync
 ```
 
 ### Windows (64-bit)
+
 ```bash
 GOOS=windows GOARCH=amd64 go build -o repo-sync.exe ./cmd/repo-sync
 ```
@@ -41,26 +47,30 @@ GOOS=windows GOARCH=amd64 go build -o repo-sync.exe ./cmd/repo-sync
 
 You can run the tool in two modes: **Config file mode** (recommended for automation and repeated tasks) or **CLI flags mode** (useful for quick runs).
 
+Remote mode (default) clones git repositories. Local mode copies from filesystem paths — set `mode: local` in YAML or pass `-local`.
+
 ### Mode 1: YAML Configuration File (Recommended)
+
+#### Remote mode
 
 1. Create a `sync.yaml` configuration file:
 
 ```yaml
 # sync.yaml
-source_repo: "git@github.com:example/source-library.git"
-source_branch: "main"
+source_repo: 'git@github.com:example/source-library.git'
+source_branch: 'main'
 
-dest_repo: "git@github.com:example/dest-app.git"
-dest_branch: "develop"
+dest_repo: 'git@github.com:example/dest-app.git'
+dest_branch: 'develop'
 
 # Custom message (defaults to: "sync: update files from source-repo@<commit-hash>")
-commit_message: "chore: update shared tools from upstream library"
+commit_message: 'chore: update shared tools from upstream library'
 
 # Overwrite policy: "prompt", "overwrite", or "skip"
-overwrite_policy: "prompt"
+overwrite_policy: 'prompt'
 
 # Clean policy for orphaned files/folders: "prompt", "clean", or "keep"
-clean_policy: "prompt"
+clean_policy: 'prompt'
 
 # Bypass GPG/SSH commit signing (default: false)
 no_gpg_sign: false
@@ -70,10 +80,10 @@ direct_push: false
 
 # List of file or folder mappings (source_path:dest_path)
 mappings:
-  - source: "pkg/logger/"
-    dest: "internal/logger/"
-  - source: "configs/app-default.json"
-    dest: "config/app-default.json"
+  - source: 'pkg/logger/'
+    dest: 'internal/logger/'
+  - source: 'configs/app-default.json'
+    dest: 'config/app-default.json'
 ```
 
 2. Run the tool pointing to the configuration file:
@@ -81,6 +91,38 @@ mappings:
 ```bash
 ./repo-sync -config sync.yaml
 ```
+
+#### Local mode
+
+Copy from a sibling checkout into the current repository. Run any follow-up steps (dependency install, cleanup) in a wrapper script after `repo-sync` exits.
+
+```yaml
+# sync-local.yaml
+mode: local
+source_dir: ../upstream
+dest_dir: .
+overwrite_policy: overwrite
+clean_policy: clean
+non_interactive: true
+mappings:
+  - source: shared/libs/
+    dest: shared/libs/
+  - source: shared/types/
+    dest: shared/types/
+```
+
+```bash
+cd ../downstream
+../repo-sync/repo-sync -config scripts/sync/sync-local.yaml
+```
+
+Override the source checkout path without editing the config:
+
+```bash
+./repo-sync -config sync-local.yaml -source-dir ../other-checkout
+```
+
+Local mode does not commit or push. Review changes in the destination repository and create one PR manually.
 
 ### Mode 2: CLI Flags Mode
 
@@ -97,6 +139,18 @@ For quick runs without a config file, supply settings as command-line arguments:
   -clean-policy prompt
 ```
 
+Local mode via flags:
+
+```bash
+./repo-sync -local \
+  -source-dir ../upstream \
+  -dest-dir . \
+  -mappings "shared/:vendor/shared/" \
+  -overwrite-policy overwrite \
+  -clean-policy clean \
+  -non-interactive
+```
+
 ---
 
 ## CLI Command Flags Reference
@@ -104,10 +158,13 @@ For quick runs without a config file, supply settings as command-line arguments:
 | Flag                | Type   | Description                                                                                                                                                        |
 | ------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `-config`           | string | Path to the YAML configuration file.                                                                                                                               |
-| `-source`           | string | Source Git repository URL (SSH or HTTP).                                                                                                                           |
-| `-source-branch`    | string | Source repository branch to clone (defaults to `main`).                                                                                                            |
-| `-dest`             | string | Destination Git repository URL (SSH or HTTP).                                                                                                                      |
-| `-dest-branch`      | string | Target branch to sync changes onto (defaults to `main`).                                                                                                           |
+| `-local`            | bool   | Enable local filesystem mode instead of cloning git repositories.                                                                                                  |
+| `-source`           | string | Source Git repository URL (SSH or HTTP, remote mode).                                                                                                              |
+| `-source-branch`    | string | Source repository branch to clone (defaults to `main`, remote mode).                                                                                               |
+| `-source-dir`       | string | Local source repository root (local mode).                                                                                                                         |
+| `-dest`             | string | Destination Git repository URL (SSH or HTTP, remote mode).                                                                                                         |
+| `-dest-branch`      | string | Target branch to sync changes onto (defaults to `main`, remote mode).                                                                                              |
+| `-dest-dir`         | string | Local destination repository root (local mode, defaults to current directory).                                                                                     |
 | `-mappings`         | string | Comma-separated list of `source:dest` path mappings (e.g. `src:dest,README.md:docs/README.md`).                                                                    |
 | `-message`          | string | Custom commit message for the sync branch commit.                                                                                                                  |
 | `-overwrite-policy` | string | Actions on conflicts: `prompt` (default), `overwrite` (always overwrite), `skip` (always skip).                                                                    |
@@ -137,3 +194,5 @@ To run the sync tool inside automated scripts (e.g., GitHub Actions, GitLab CI),
 # In CI/CD scripts
 ./repo-sync -config sync.yaml -non-interactive
 ```
+
+For local mode in CI, clone this repo at a pinned ref, build the binary, and pass `-source-dir` to a checked-out upstream repository.
