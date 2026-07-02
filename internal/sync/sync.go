@@ -15,6 +15,53 @@ import (
 	"github.com/dkbrummitt/repo-sync/internal/prompt"
 )
 
+var skippedSyncDirNames = map[string]struct{}{
+	".git":         {},
+	"build":        {},
+	"coverage":     {},
+	"node_modules": {},
+	"terraform":    {},
+}
+
+func skipSyncWalk(_ string, info os.FileInfo) (skip bool, skipDir bool) {
+	if info.Mode()&os.ModeSymlink != 0 {
+		return true, false
+	}
+	if info.IsDir() {
+		if _, ok := skippedSyncDirNames[info.Name()]; ok {
+			return true, true
+		}
+	}
+	return false, false
+}
+
+func collectWalkFiles(root string, files map[string]os.FileInfo) error {
+	return filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return nil
+		}
+		skip, skipDir := skipSyncWalk(path, info)
+		if skipDir {
+			return filepath.SkipDir
+		}
+		if skip {
+			return nil
+		}
+		files[rel] = info
+		return nil
+	})
+}
+
 // SyncManager coordinates the sync process.
 type SyncManager struct {
 	cfg       *config.Config
@@ -38,6 +85,57 @@ func NewSyncManager(cfg *config.Config, gitClient *git.Client, prompter *prompt.
 
 // Run executes the synchronization process.
 func (s *SyncManager) Run() error {
+	if s.cfg.IsLocal() {
+		return s.runLocal()
+	}
+	return s.runRemote()
+}
+
+func (s *SyncManager) runLocal() error {
+	sourceRoot, destRoot, err := s.cfg.ResolvePaths()
+	if err != nil {
+		return err
+	}
+
+	fmt.Fprintf(s.writer, "Local sync from %q to %q...\n", sourceRoot, destRoot)
+
+	hasDiff, err := s.HasChangesToSync(sourceRoot, destRoot)
+	if err != nil {
+		return fmt.Errorf("failed to perform diff pre-flight check: %w", err)
+	}
+	if !hasDiff {
+		fmt.Fprintln(s.writer, "No file differences detected.")
+		fmt.Fprintln(s.writer, "Destination is already up to date.")
+		return nil
+	}
+
+	if s.gitClient != nil {
+		if hash, hashErr := s.gitClient.GetLatestCommitHash(sourceRoot); hashErr == nil {
+			shortHash := hash
+			if len(shortHash) > 8 {
+				shortHash = shortHash[:8]
+			}
+			fmt.Fprintf(s.writer, "Source directory at commit %s\n", shortHash)
+		}
+	}
+
+	overwriteAll := false
+	if err := s.syncMappings(sourceRoot, destRoot, &overwriteAll); err != nil {
+		return err
+	}
+
+	s.printLocalSuccess()
+	return nil
+}
+
+func (s *SyncManager) printLocalSuccess() {
+	fmt.Fprintln(s.writer, "\n============================================================")
+	fmt.Fprintln(s.writer, "Local sync completed successfully!")
+	fmt.Fprintln(s.writer, "Review changes and commit in the destination repository.")
+	fmt.Fprintln(s.writer, "============================================================")
+}
+
+func (s *SyncManager) runRemote() error {
 	workspaceDir, err := os.MkdirTemp("", "repo-sync-*")
 	if err != nil {
 		return fmt.Errorf("failed to create temporary workspace: %w", err)
@@ -99,53 +197,8 @@ func (s *SyncManager) Run() error {
 	}
 
 	overwriteAll := false
-	for _, m := range s.cfg.Mappings {
-		srcPath := filepath.Join(sourceClonePath, m.Source)
-		dstPath := filepath.Join(destClonePath, m.Dest)
-
-		srcInfo, err := os.Stat(srcPath)
-		if err != nil {
-			if os.IsNotExist(err) {
-				dstInfo, dstErr := os.Stat(dstPath)
-				if dstErr == nil {
-					shouldDelete := false
-					policy := s.cfg.CleanPolicy
-					switch policy {
-					case "clean":
-						shouldDelete = true
-					case "keep":
-						shouldDelete = false
-					case "prompt":
-						confirm, pErr := s.prompter.AskDelete(m.Dest, dstInfo.IsDir())
-						if pErr != nil {
-							return pErr
-						}
-						shouldDelete = confirm
-					}
-
-					if shouldDelete {
-						fmt.Fprintf(s.writer, "Deleting %s %q (deleted in source)\n", getFileTypeLabel(dstInfo.IsDir()), m.Dest)
-						err = os.RemoveAll(dstPath)
-						if err != nil {
-							return fmt.Errorf("failed to delete orphaned destination %q: %w", dstPath, err)
-						}
-					} else {
-						fmt.Fprintf(s.writer, "Keeping %s %q (deleted in source)\n", getFileTypeLabel(dstInfo.IsDir()), m.Dest)
-					}
-				}
-				continue
-			}
-			return fmt.Errorf("failed to stat source path %q: %w", m.Source, err)
-		}
-
-		if srcInfo.IsDir() {
-			err = s.syncDirectory(srcPath, dstPath, m.Dest, &overwriteAll)
-		} else {
-			err = s.syncFile(srcPath, dstPath, m.Dest, &overwriteAll)
-		}
-		if err != nil {
-			return err
-		}
+	if err := s.syncMappings(sourceClonePath, destClonePath, &overwriteAll); err != nil {
+		return err
 	}
 
 	hasChanges, err := s.gitClient.HasChanges(destClonePath)
@@ -196,8 +249,69 @@ func (s *SyncManager) Run() error {
 	return nil
 }
 
+func (s *SyncManager) syncMappings(sourceRoot, destRoot string, overwriteAll *bool) error {
+	for _, m := range s.cfg.Mappings {
+		srcPath := filepath.Join(sourceRoot, m.Source)
+		dstPath := filepath.Join(destRoot, m.Dest)
+
+		srcInfo, err := os.Stat(srcPath)
+		if err != nil {
+			if os.IsNotExist(err) {
+				dstInfo, dstErr := os.Stat(dstPath)
+				if dstErr == nil {
+					shouldDelete := false
+					policy := s.cfg.CleanPolicy
+					switch policy {
+					case "clean":
+						shouldDelete = true
+					case "keep":
+						shouldDelete = false
+					case "prompt":
+						confirm, pErr := s.prompter.AskDelete(m.Dest, dstInfo.IsDir())
+						if pErr != nil {
+							return pErr
+						}
+						shouldDelete = confirm
+					}
+
+					if shouldDelete {
+						fmt.Fprintf(s.writer, "Deleting %s %q (deleted in source)\n", getFileTypeLabel(dstInfo.IsDir()), m.Dest)
+						err = os.RemoveAll(dstPath)
+						if err != nil {
+							return fmt.Errorf("failed to delete orphaned destination %q: %w", dstPath, err)
+						}
+					} else {
+						fmt.Fprintf(s.writer, "Keeping %s %q (deleted in source)\n", getFileTypeLabel(dstInfo.IsDir()), m.Dest)
+					}
+				}
+				continue
+			}
+			return fmt.Errorf("failed to stat source path %q: %w", m.Source, err)
+		}
+
+		if srcInfo.IsDir() {
+			err = s.syncDirectory(srcPath, dstPath, m.Dest, overwriteAll)
+		} else {
+			err = s.syncFile(srcPath, dstPath, m.Dest, overwriteAll)
+		}
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
 // syncFile syncs a single file.
 func (s *SyncManager) syncFile(src, dst, relDest string, overwriteAll *bool) error {
+	srcInfo, err := os.Lstat(src)
+	if err != nil {
+		return err
+	}
+	if srcInfo.Mode()&os.ModeSymlink != 0 {
+		return nil
+	}
+
 	dstInfo, err := os.Stat(dst)
 	if err != nil {
 		if !os.IsNotExist(err) {
@@ -262,40 +376,14 @@ func (s *SyncManager) syncDirectory(srcDir, dstDir, relDest string, overwriteAll
 	}
 
 	srcFiles := make(map[string]os.FileInfo)
-	err = filepath.Walk(srcDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(srcDir, path)
-		if err != nil {
-			return err
-		}
-		if rel == "." {
-			return nil
-		}
-		srcFiles[rel] = info
-		return nil
-	})
+	err = collectWalkFiles(srcDir, srcFiles)
 	if err != nil {
 		return fmt.Errorf("failed to walk source directory: %w", err)
 	}
 
 	dstFiles := make(map[string]os.FileInfo)
 	if _, err := os.Stat(dstDir); err == nil {
-		err = filepath.Walk(dstDir, func(path string, info os.FileInfo, err error) error {
-			if err != nil {
-				return err
-			}
-			rel, err := filepath.Rel(dstDir, path)
-			if err != nil {
-				return err
-			}
-			if rel == "." {
-				return nil
-			}
-			dstFiles[rel] = info
-			return nil
-		})
+		err = collectWalkFiles(dstDir, dstFiles)
 		if err != nil {
 			return fmt.Errorf("failed to walk destination directory: %w", err)
 		}
@@ -491,40 +579,14 @@ func (s *SyncManager) HasChangesToSync(sourceDir, destDir string) (bool, error) 
 
 		if srcInfo.IsDir() {
 			srcFiles := make(map[string]os.FileInfo)
-			err = filepath.Walk(srcPath, func(path string, info os.FileInfo, err error) error {
-				if err != nil {
-					return err
-				}
-				rel, err := filepath.Rel(srcPath, path)
-				if err != nil {
-					return err
-				}
-				if rel == "." {
-					return nil
-				}
-				srcFiles[rel] = info
-				return nil
-			})
+			err = collectWalkFiles(srcPath, srcFiles)
 			if err != nil {
 				return false, err
 			}
 
 			dstFiles := make(map[string]os.FileInfo)
 			if _, err := os.Stat(dstPath); err == nil {
-				err = filepath.Walk(dstPath, func(path string, info os.FileInfo, err error) error {
-					if err != nil {
-						return err
-					}
-					rel, err := filepath.Rel(dstPath, path)
-					if err != nil {
-						return err
-					}
-					if rel == "." {
-						return nil
-					}
-					dstFiles[rel] = info
-					return nil
-				})
+				err = collectWalkFiles(dstPath, dstFiles)
 				if err != nil {
 					return false, err
 				}
