@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/dkbrummitt/repo-sync/internal/config"
+	"github.com/dkbrummitt/repo-sync/internal/exclude"
 	"github.com/dkbrummitt/repo-sync/internal/prompt"
 )
 
@@ -170,7 +171,7 @@ func TestSyncDirectory(t *testing.T) {
 	sm := NewSyncManager(cfg, nil, prompter, ioWriterForTest())
 
 	overwriteAll := false
-	err = sm.syncDirectory(srcDir, dstDir, "root", &overwriteAll)
+	err = sm.syncDirectory(srcDir, dstDir, "root", exclude.NewMatcher(), &overwriteAll)
 	if err != nil {
 		t.Fatalf("syncDirectory failed: %v", err)
 	}
@@ -360,7 +361,7 @@ func TestSyncDirectorySkipsNodeModules(t *testing.T) {
 	sm := NewSyncManager(cfg, nil, nil, ioWriterForTest())
 
 	overwriteAll := false
-	err = sm.syncDirectory(srcDir, dstDir, "root", &overwriteAll)
+	err = sm.syncDirectory(srcDir, dstDir, "root", exclude.NewMatcher(), &overwriteAll)
 	if err != nil {
 		t.Fatalf("syncDirectory failed: %v", err)
 	}
@@ -370,6 +371,114 @@ func TestSyncDirectorySkipsNodeModules(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dstDir, "node_modules")); !os.IsNotExist(err) {
 		t.Fatal("expected node_modules to be skipped")
+	}
+}
+
+func TestSyncDirectoryExcludesOverride(t *testing.T) {
+	tempDir := t.TempDir()
+	srcDir := filepath.Join(tempDir, "src")
+	dstDir := filepath.Join(tempDir, "dst")
+
+	err := os.MkdirAll(filepath.Join(srcDir, "lib"), 0755)
+	if err != nil {
+		t.Fatalf("failed to create src directories: %v", err)
+	}
+	err = os.WriteFile(filepath.Join(srcDir, "lib", "shared.ts"), []byte("from source"), 0644)
+	if err != nil {
+		t.Fatalf("failed to write src file: %v", err)
+	}
+	err = os.WriteFile(filepath.Join(srcDir, "lib", "local.ts"), []byte("source override"), 0644)
+	if err != nil {
+		t.Fatalf("failed to write src file: %v", err)
+	}
+
+	err = os.MkdirAll(filepath.Join(dstDir, "lib"), 0755)
+	if err != nil {
+		t.Fatalf("failed to create dst directories: %v", err)
+	}
+	err = os.WriteFile(filepath.Join(dstDir, "lib", "shared.ts"), []byte("old shared"), 0644)
+	if err != nil {
+		t.Fatalf("failed to write dst file: %v", err)
+	}
+	err = os.WriteFile(filepath.Join(dstDir, "lib", "local.ts"), []byte("dest override"), 0644)
+	if err != nil {
+		t.Fatalf("failed to write dst file: %v", err)
+	}
+
+	cfg := &config.Config{
+		OverwritePolicy: "overwrite",
+		CleanPolicy:     "clean",
+		Exclude:         []string{"local.ts"},
+	}
+	sm := NewSyncManager(cfg, nil, nil, ioWriterForTest())
+
+	overwriteAll := false
+	err = sm.syncDirectory(srcDir, dstDir, "root", sm.excludeMatcher(config.Mapping{}), &overwriteAll)
+	if err != nil {
+		t.Fatalf("syncDirectory failed: %v", err)
+	}
+
+	sharedData, err := os.ReadFile(filepath.Join(dstDir, "lib", "shared.ts"))
+	if err != nil {
+		t.Fatalf("expected shared.ts to exist: %v", err)
+	}
+	if string(sharedData) != "from source" {
+		t.Errorf("expected shared.ts to be synced, got %q", string(sharedData))
+	}
+
+	localData, err := os.ReadFile(filepath.Join(dstDir, "lib", "local.ts"))
+	if err != nil {
+		t.Fatalf("expected local.ts to exist: %v", err)
+	}
+	if string(localData) != "dest override" {
+		t.Errorf("expected excluded local.ts to be preserved, got %q", string(localData))
+	}
+}
+
+func TestHasChangesToSyncIgnoresExcluded(t *testing.T) {
+	tempDir := t.TempDir()
+	sourceDir := filepath.Join(tempDir, "source")
+	destDir := filepath.Join(tempDir, "dest")
+
+	err := os.MkdirAll(filepath.Join(sourceDir, "pkg"), 0755)
+	if err != nil {
+		t.Fatalf("failed to create source: %v", err)
+	}
+	err = os.MkdirAll(filepath.Join(destDir, "pkg"), 0755)
+	if err != nil {
+		t.Fatalf("failed to create dest: %v", err)
+	}
+	err = os.WriteFile(filepath.Join(sourceDir, "pkg", "shared.go"), []byte("same"), 0644)
+	if err != nil {
+		t.Fatalf("failed to write source file: %v", err)
+	}
+	err = os.WriteFile(filepath.Join(destDir, "pkg", "shared.go"), []byte("same"), 0644)
+	if err != nil {
+		t.Fatalf("failed to write dest file: %v", err)
+	}
+	err = os.WriteFile(filepath.Join(sourceDir, "pkg", "override.go"), []byte("source version"), 0644)
+	if err != nil {
+		t.Fatalf("failed to write source file: %v", err)
+	}
+	err = os.WriteFile(filepath.Join(destDir, "pkg", "override.go"), []byte("dest version"), 0644)
+	if err != nil {
+		t.Fatalf("failed to write dest file: %v", err)
+	}
+
+	cfg := &config.Config{
+		Exclude: []string{"override.go"},
+		Mappings: []config.Mapping{
+			{Source: "pkg", Dest: "pkg"},
+		},
+	}
+	sm := NewSyncManager(cfg, nil, nil, ioWriterForTest())
+
+	hasChanges, err := sm.HasChangesToSync(sourceDir, destDir)
+	if err != nil {
+		t.Fatalf("HasChangesToSync error: %v", err)
+	}
+	if hasChanges {
+		t.Error("expected excluded file differences to be ignored")
 	}
 }
 

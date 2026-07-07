@@ -11,31 +11,12 @@ import (
 	"time"
 
 	"github.com/dkbrummitt/repo-sync/internal/config"
+	"github.com/dkbrummitt/repo-sync/internal/exclude"
 	"github.com/dkbrummitt/repo-sync/internal/git"
 	"github.com/dkbrummitt/repo-sync/internal/prompt"
 )
 
-var skippedSyncDirNames = map[string]struct{}{
-	".git":         {},
-	"build":        {},
-	"coverage":     {},
-	"node_modules": {},
-	"terraform":    {},
-}
-
-func skipSyncWalk(_ string, info os.FileInfo) (skip bool, skipDir bool) {
-	if info.Mode()&os.ModeSymlink != 0 {
-		return true, false
-	}
-	if info.IsDir() {
-		if _, ok := skippedSyncDirNames[info.Name()]; ok {
-			return true, true
-		}
-	}
-	return false, false
-}
-
-func collectWalkFiles(root string, files map[string]os.FileInfo) error {
+func collectWalkFiles(root string, files map[string]os.FileInfo, matcher *exclude.Matcher) error {
 	return filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			if os.IsNotExist(err) {
@@ -50,7 +31,10 @@ func collectWalkFiles(root string, files map[string]os.FileInfo) error {
 		if rel == "." {
 			return nil
 		}
-		skip, skipDir := skipSyncWalk(path, info)
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil
+		}
+		skip, skipDir := matcher.ShouldSkip(rel, info.IsDir())
 		if skipDir {
 			return filepath.SkipDir
 		}
@@ -60,6 +44,10 @@ func collectWalkFiles(root string, files map[string]os.FileInfo) error {
 		files[rel] = info
 		return nil
 	})
+}
+
+func (s *SyncManager) excludeMatcher(mapping config.Mapping) *exclude.Matcher {
+	return exclude.NewMatcher(s.cfg.Exclude, mapping.Exclude)
 }
 
 // SyncManager coordinates the sync process.
@@ -251,6 +239,7 @@ func (s *SyncManager) runRemote() error {
 
 func (s *SyncManager) syncMappings(sourceRoot, destRoot string, overwriteAll *bool) error {
 	for _, m := range s.cfg.Mappings {
+		matcher := s.excludeMatcher(m)
 		srcPath := filepath.Join(sourceRoot, m.Source)
 		dstPath := filepath.Join(destRoot, m.Dest)
 
@@ -259,6 +248,11 @@ func (s *SyncManager) syncMappings(sourceRoot, destRoot string, overwriteAll *bo
 			if os.IsNotExist(err) {
 				dstInfo, dstErr := os.Stat(dstPath)
 				if dstErr == nil {
+					if skip, _ := matcher.ShouldSkip(".", dstInfo.IsDir()); skip {
+						fmt.Fprintf(s.writer, "Keeping excluded %s %q (deleted in source)\n", getFileTypeLabel(dstInfo.IsDir()), m.Dest)
+						continue
+					}
+
 					shouldDelete := false
 					policy := s.cfg.CleanPolicy
 					switch policy {
@@ -290,8 +284,12 @@ func (s *SyncManager) syncMappings(sourceRoot, destRoot string, overwriteAll *bo
 		}
 
 		if srcInfo.IsDir() {
-			err = s.syncDirectory(srcPath, dstPath, m.Dest, overwriteAll)
+			err = s.syncDirectory(srcPath, dstPath, m.Dest, matcher, overwriteAll)
 		} else {
+			if skip, _ := matcher.ShouldSkip(filepath.Base(m.Source), false); skip {
+				fmt.Fprintf(s.writer, "Skipping excluded file %q\n", m.Dest)
+				continue
+			}
 			err = s.syncFile(srcPath, dstPath, m.Dest, overwriteAll)
 		}
 		if err != nil {
@@ -369,21 +367,21 @@ func (s *SyncManager) syncFile(src, dst, relDest string, overwriteAll *bool) err
 }
 
 // syncDirectory recursively syncs a directory from source to destination.
-func (s *SyncManager) syncDirectory(srcDir, dstDir, relDest string, overwriteAll *bool) error {
+func (s *SyncManager) syncDirectory(srcDir, dstDir, relDest string, matcher *exclude.Matcher, overwriteAll *bool) error {
 	err := os.MkdirAll(dstDir, 0755)
 	if err != nil {
 		return fmt.Errorf("failed to create destination directory: %w", err)
 	}
 
 	srcFiles := make(map[string]os.FileInfo)
-	err = collectWalkFiles(srcDir, srcFiles)
+	err = collectWalkFiles(srcDir, srcFiles, matcher)
 	if err != nil {
 		return fmt.Errorf("failed to walk source directory: %w", err)
 	}
 
 	dstFiles := make(map[string]os.FileInfo)
 	if _, err := os.Stat(dstDir); err == nil {
-		err = collectWalkFiles(dstDir, dstFiles)
+		err = collectWalkFiles(dstDir, dstFiles, exclude.NewMatcher())
 		if err != nil {
 			return fmt.Errorf("failed to walk destination directory: %w", err)
 		}
@@ -439,6 +437,10 @@ func (s *SyncManager) syncDirectory(srcDir, dstDir, relDest string, overwriteAll
 
 		if _, exists := srcFiles[rel]; !exists {
 			info := dstFiles[rel]
+			if skip, _ := matcher.ShouldSkip(rel, info.IsDir()); skip {
+				continue
+			}
+
 			dstPath := filepath.Join(dstDir, rel)
 			mappingRelDest := filepath.Join(relDest, rel)
 
@@ -562,14 +564,18 @@ func getFileTypeLabel(isDir bool) string {
 // HasChangesToSync checks if there are any differences between the source and destination repositories according to mappings.
 func (s *SyncManager) HasChangesToSync(sourceDir, destDir string) (bool, error) {
 	for _, m := range s.cfg.Mappings {
+		matcher := s.excludeMatcher(m)
 		srcPath := filepath.Join(sourceDir, m.Source)
 		dstPath := filepath.Join(destDir, m.Dest)
 
 		srcInfo, err := os.Stat(srcPath)
 		if err != nil {
 			if os.IsNotExist(err) {
-				_, dstErr := os.Stat(dstPath)
+				dstInfo, dstErr := os.Stat(dstPath)
 				if dstErr == nil {
+					if skip, _ := matcher.ShouldSkip(".", dstInfo.IsDir()); skip {
+						continue
+					}
 					return true, nil
 				}
 				continue
@@ -579,14 +585,14 @@ func (s *SyncManager) HasChangesToSync(sourceDir, destDir string) (bool, error) 
 
 		if srcInfo.IsDir() {
 			srcFiles := make(map[string]os.FileInfo)
-			err = collectWalkFiles(srcPath, srcFiles)
+			err = collectWalkFiles(srcPath, srcFiles, matcher)
 			if err != nil {
 				return false, err
 			}
 
 			dstFiles := make(map[string]os.FileInfo)
 			if _, err := os.Stat(dstPath); err == nil {
-				err = collectWalkFiles(dstPath, dstFiles)
+				err = collectWalkFiles(dstPath, dstFiles, exclude.NewMatcher())
 				if err != nil {
 					return false, err
 				}
@@ -613,13 +619,21 @@ func (s *SyncManager) HasChangesToSync(sourceDir, destDir string) (bool, error) 
 				}
 			}
 
-			for rel := range dstFiles {
-				if _, exists := srcFiles[rel]; !exists {
-					return true, nil
+			for rel, info := range dstFiles {
+				if _, exists := srcFiles[rel]; exists {
+					continue
 				}
+				if skip, _ := matcher.ShouldSkip(rel, info.IsDir()); skip {
+					continue
+				}
+				return true, nil
 			}
 
 		} else {
+			if skip, _ := matcher.ShouldSkip(filepath.Base(m.Source), false); skip {
+				continue
+			}
+
 			dstInfo, err := os.Stat(dstPath)
 			if err != nil {
 				if os.IsNotExist(err) {

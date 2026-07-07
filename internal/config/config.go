@@ -11,8 +11,9 @@ import (
 
 // Mapping defines how files/directories should be copied.
 type Mapping struct {
-	Source string `yaml:"source"`
-	Dest   string `yaml:"dest"`
+	Source  string   `yaml:"source"`
+	Dest    string   `yaml:"dest"`
+	Exclude []string `yaml:"exclude,omitempty"`
 }
 
 // Config represents the tool configuration.
@@ -25,6 +26,7 @@ type Config struct {
 	DestBranch      string    `yaml:"dest_branch"`
 	DestDir         string    `yaml:"dest_dir"`
 	Mappings        []Mapping `yaml:"mappings"`
+	Exclude         []string  `yaml:"exclude,omitempty"`
 	CommitMessage   string    `yaml:"commit_message"`
 	NonInteractive  bool      `yaml:"non_interactive"`
 	OverwritePolicy string    `yaml:"overwrite_policy"` // "prompt", "overwrite", "skip"
@@ -160,10 +162,25 @@ func (c *Config) Validate() error {
 	return nil
 }
 
+// ParseExclude parses a comma-separated list of exclude patterns.
+func ParseExclude(rawExclude string) []string {
+	if strings.TrimSpace(rawExclude) == "" {
+		return nil
+	}
+	var patterns []string
+	for _, part := range strings.Split(rawExclude, ",") {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			patterns = append(patterns, part)
+		}
+	}
+	return patterns
+}
+
 // MergeFlags applies CLI flags to the config, overriding file settings if provided.
 func MergeFlags(
 	cfg *Config,
-	sourceRepo, sourceBranch, sourceDir, destRepo, destBranch, destDir, commitMsg, overwritePolicy, cleanPolicy string,
+	sourceRepo, sourceBranch, sourceDir, destRepo, destBranch, destDir, commitMsg, overwritePolicy, cleanPolicy, rawExclude string,
 	localMode, nonInteractive, noGpgSign, directPush bool,
 	rawMappings string,
 ) error {
@@ -230,6 +247,10 @@ func MergeFlags(
 			return err
 		}
 		cfg.Mappings = cliMappings
+	}
+
+	if rawExclude != "" {
+		cfg.Exclude = ParseExclude(rawExclude)
 	}
 
 	// Validate policies post merge

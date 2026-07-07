@@ -16,6 +16,7 @@ It preserves file permissions, handles file conflict resolution (skip vs. overwr
 - **Orphan File Handling:** Prompts to clean up/delete orphaned files/directories in destination if they were deleted/renamed in the source.
 - **Automation Friendly:** A `--non-interactive` mode translates prompts to robust default choices suitable for CI/CD pipelines.
 - **Local Mode:** Copy from local checkout directories without cloning or pushing. Skips `.git`, `node_modules`, `build`, `coverage`, `terraform`, and symlinks during directory walks.
+- **File Exclusions:** Configure glob patterns to skip files during sync so destination overrides are preserved.
 
 ---
 
@@ -84,6 +85,12 @@ mappings:
     dest: 'internal/logger/'
   - source: 'configs/app-default.json'
     dest: 'config/app-default.json'
+
+# Optional: skip files during sync to preserve destination overrides
+exclude:
+  - README.md
+  - '*.env'
+  - 'config/local.json'
 ```
 
 2. Run the tool pointing to the configuration file:
@@ -107,6 +114,8 @@ non_interactive: true
 mappings:
   - source: shared/libs/
     dest: shared/libs/
+    exclude:
+      - package.json
   - source: shared/types/
     dest: shared/types/
 ```
@@ -169,9 +178,41 @@ Local mode via flags:
 | `-message`          | string | Custom commit message for the sync branch commit.                                                                                                                  |
 | `-overwrite-policy` | string | Actions on conflicts: `prompt` (default), `overwrite` (always overwrite), `skip` (always skip).                                                                    |
 | `-clean-policy`     | string | Actions on orphaned dest items: `prompt` (default), `clean` (delete from dest), `keep` (retain in dest).                                                           |
+| `-exclude`           | string | Comma-separated glob patterns for files to skip during sync (preserves destination overrides).                                                                     |
 | `-non-interactive`  | bool   | Bypasses all prompt inputs. Setting this to `true` automatically defaults conflict policy to `overwrite` and clean policy to `keep` (if they are set to `prompt`). |
 | `-no-gpg-sign`      | bool   | Bypasses local GPG/SSH commit signing config by passing `--no-gpg-sign` to `git commit`.                                                                           |
 | `-direct-push`      | bool   | Pushes changes directly to the destination branch instead of creating a PR branch (default: false).                                                                |
+
+---
+
+## File Exclusions
+
+Use `exclude` patterns to skip files during sync. Excluded files are not copied from source, not deleted from destination, and ignored during pre-flight diff checks. This supports maintaining destination-specific overrides.
+
+Patterns are relative to each mapping root and support `*` / `?` globs. A pattern without `/` matches by basename at any depth (e.g. `README.md` skips all `README.md` files under the mapping).
+
+Global exclusions apply to all mappings. Per-mapping `exclude` entries extend the global list:
+
+```yaml
+exclude:
+  - README.md
+  - '*.env'
+
+mappings:
+  - source: shared/libs/
+    dest: vendor/shared/
+    exclude:
+      - package.json
+      - tsconfig.json
+```
+
+CLI equivalent:
+
+```bash
+./repo-sync -config sync.yaml -exclude "README.md,package.json"
+```
+
+Built-in directory skips (`.git`, `node_modules`, `build`, `coverage`, `terraform`) always apply and do not need to be configured.
 
 ---
 
