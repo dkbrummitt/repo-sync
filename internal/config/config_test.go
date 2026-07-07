@@ -118,7 +118,7 @@ func TestMergeFlags(t *testing.T) {
 		CleanPolicy:     "prompt",
 	}
 
-	err := MergeFlags(cfg, "", "main", "", "git@github.com:new/dest.git", "", "", "custom sync", "skip", "clean", false, false, true, true, "a:b")
+	err := MergeFlags(cfg, "", "main", "", "git@github.com:new/dest.git", "", "", "custom sync", "skip", "clean", "", false, false, true, true, "a:b")
 	if err != nil {
 		t.Fatalf("failed to merge flags: %v", err)
 	}
@@ -155,7 +155,7 @@ func TestMergeFlags(t *testing.T) {
 		OverwritePolicy: "prompt",
 		CleanPolicy:     "prompt",
 	}
-	err = MergeFlags(cfg2, "", "", "", "", "", "", "", "", "", false, true, false, false, "")
+	err = MergeFlags(cfg2, "", "", "", "", "", "", "", "", "", "", false, true, false, false, "")
 	if err != nil {
 		t.Fatalf("failed to merge: %v", err)
 	}
@@ -167,6 +167,68 @@ func TestMergeFlags(t *testing.T) {
 	}
 	if cfg2.CleanPolicy != "keep" {
 		t.Errorf("expected non-interactive clean policy to default to keep, got %q", cfg2.CleanPolicy)
+	}
+}
+
+func TestParseExclude(t *testing.T) {
+	patterns := ParseExclude(" README.md, *.test.ts ,,")
+	if len(patterns) != 2 {
+		t.Fatalf("expected 2 patterns, got %d", len(patterns))
+	}
+	if patterns[0] != "README.md" || patterns[1] != "*.test.ts" {
+		t.Errorf("unexpected patterns: %+v", patterns)
+	}
+}
+
+func TestLoadConfigExclude(t *testing.T) {
+	tempDir := t.TempDir()
+	configPath := filepath.Join(tempDir, "config.yaml")
+
+	yamlContent := `
+source_repo: "git@github.com:foo/source.git"
+dest_repo: "git@github.com:bar/dest.git"
+exclude:
+  - README.md
+  - "*.env"
+mappings:
+  - source: "src/"
+    dest: "imported-src/"
+    exclude:
+      - local.json
+`
+	err := os.WriteFile(configPath, []byte(yamlContent), 0644)
+	if err != nil {
+		t.Fatalf("failed to write config file: %v", err)
+	}
+
+	cfg, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("failed to load config: %v", err)
+	}
+
+	if len(cfg.Exclude) != 2 {
+		t.Fatalf("expected 2 global exclude patterns, got %d", len(cfg.Exclude))
+	}
+	if len(cfg.Mappings[0].Exclude) != 1 || cfg.Mappings[0].Exclude[0] != "local.json" {
+		t.Errorf("unexpected mapping exclude: %+v", cfg.Mappings[0].Exclude)
+	}
+}
+
+func TestMergeFlagsExclude(t *testing.T) {
+	cfg := &Config{
+		SourceRepo: "git@github.com:foo/source.git",
+		DestRepo:   "git@github.com:bar/dest.git",
+		Mappings: []Mapping{
+			{Source: "src/", Dest: "dest/"},
+		},
+	}
+
+	err := MergeFlags(cfg, "", "", "", "", "", "", "", "", "", "README.md,*.lock", false, false, false, false, "")
+	if err != nil {
+		t.Fatalf("failed to merge flags: %v", err)
+	}
+	if len(cfg.Exclude) != 2 {
+		t.Fatalf("expected 2 exclude patterns from CLI, got %d", len(cfg.Exclude))
 	}
 }
 

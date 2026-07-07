@@ -24,6 +24,7 @@ func main() {
 	rawMappings := flag.String("mappings", "", "Comma-separated source:dest path mappings (e.g. 'src:dest,docs/README.md:imported-docs/README.md')")
 	overwritePolicy := flag.String("overwrite-policy", "", "Action on conflicts: 'prompt', 'overwrite', 'skip'")
 	cleanPolicy := flag.String("clean-policy", "", "Action on orphans: 'prompt', 'clean', 'keep'")
+	rawExclude := flag.String("exclude", "", "Comma-separated glob patterns for files to skip during sync (preserves destination overrides)")
 	localMode := flag.Bool("local", false, "Copy from local directories instead of cloning git repositories")
 	nonInteractive := flag.Bool("non-interactive", false, "Disable prompts and use non-interactive defaults")
 	noGpgSign := flag.Bool("no-gpg-sign", false, "Bypass GPG/SSH commit signing by passing --no-gpg-sign to git commit")
@@ -64,6 +65,7 @@ func main() {
 		*commitMsg,
 		*overwritePolicy,
 		*cleanPolicy,
+		*rawExclude,
 		*localMode,
 		*nonInteractive,
 		*noGpgSign,
@@ -116,6 +118,9 @@ func printConfigOverview(cfg *config.Config) {
 		fmt.Printf("  Push Mode:        %s\n", pushMode)
 	}
 	fmt.Printf("  Mappings:         %d mappings defined\n", len(cfg.Mappings))
+	if len(cfg.Exclude) > 0 {
+		fmt.Printf("  Exclude Patterns: %d patterns defined\n", len(cfg.Exclude))
+	}
 	fmt.Printf("  Overwrite Policy: %s\n", cfg.OverwritePolicy)
 	fmt.Printf("  Clean Policy:     %s\n", cfg.CleanPolicy)
 	fmt.Printf("  Interactive Mode: %t\n", !cfg.NonInteractive)
