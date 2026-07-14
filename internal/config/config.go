@@ -31,6 +31,7 @@ type Config struct {
 	CleanPolicy     string    `yaml:"clean_policy"`     // "prompt", "clean", "keep"
 	NoGpgSign       bool      `yaml:"no_gpg_sign"`
 	DirectPush      bool      `yaml:"direct_push"`
+	Exclude         []string  `yaml:"exclude"`
 }
 
 // LoadConfig reads and parses a YAML configuration file.
@@ -165,7 +166,7 @@ func MergeFlags(
 	cfg *Config,
 	sourceRepo, sourceBranch, sourceDir, destRepo, destBranch, destDir, commitMsg, overwritePolicy, cleanPolicy string,
 	localMode, nonInteractive, noGpgSign, directPush bool,
-	rawMappings string,
+	rawMappings, rawExcludes string,
 ) error {
 	if localMode {
 		cfg.Mode = "local"
@@ -232,6 +233,10 @@ func MergeFlags(
 		cfg.Mappings = cliMappings
 	}
 
+	if rawExcludes != "" {
+		cfg.Exclude = ParseExcludes(rawExcludes)
+	}
+
 	// Validate policies post merge
 	if cfg.NonInteractive {
 		if cfg.OverwritePolicy == "prompt" {
@@ -243,4 +248,20 @@ func MergeFlags(
 	}
 
 	return nil
+}
+
+// ParseExcludes parses a comma-separated list of path/file patterns to exclude.
+func ParseExcludes(rawExcludes string) []string {
+	if strings.TrimSpace(rawExcludes) == "" {
+		return nil
+	}
+	var excludes []string
+	parts := strings.Split(rawExcludes, ",")
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			excludes = append(excludes, part)
+		}
+	}
+	return excludes
 }

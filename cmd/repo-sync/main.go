@@ -28,6 +28,7 @@ func main() {
 	nonInteractive := flag.Bool("non-interactive", false, "Disable prompts and use non-interactive defaults")
 	noGpgSign := flag.Bool("no-gpg-sign", false, "Bypass GPG/SSH commit signing by passing --no-gpg-sign to git commit")
 	directPush := flag.Bool("direct-push", false, "Push changes directly to the destination branch instead of creating a PR branch")
+	exclude := flag.String("exclude", "", "Comma-separated list of destination-relative path patterns to exclude")
 
 	flag.Parse()
 
@@ -69,6 +70,7 @@ func main() {
 		*noGpgSign,
 		*directPush,
 		*rawMappings,
+		*exclude,
 	)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error parsing arguments: %v\n", err)
@@ -118,6 +120,9 @@ func printConfigOverview(cfg *config.Config) {
 	fmt.Printf("  Mappings:         %d mappings defined\n", len(cfg.Mappings))
 	fmt.Printf("  Overwrite Policy: %s\n", cfg.OverwritePolicy)
 	fmt.Printf("  Clean Policy:     %s\n", cfg.CleanPolicy)
+	if len(cfg.Exclude) > 0 {
+		fmt.Printf("  Exclude:          %d patterns defined\n", len(cfg.Exclude))
+	}
 	fmt.Printf("  Interactive Mode: %t\n", !cfg.NonInteractive)
 	if !cfg.IsLocal() {
 		fmt.Printf("  GPG Sign Bypass:  %t\n", cfg.NoGpgSign)

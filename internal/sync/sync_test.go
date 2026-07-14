@@ -461,3 +461,146 @@ func TestRunLocalNoChanges(t *testing.T) {
 		t.Fatalf("Run failed: %v", err)
 	}
 }
+
+func TestCompileGlobAndShouldExclude(t *testing.T) {
+	cfg := &config.Config{
+		Exclude: []string{
+			"config/database.yml",
+			"*.log",
+			"internal/logger/",
+			"**/temp_*",
+			"web/**/*.js",
+		},
+	}
+	sm := NewSyncManager(cfg, nil, nil, ioWriterForTest())
+
+	tests := []struct {
+		path     string
+		expected bool
+	}{
+		// Exact match
+		{"config/database.yml", true},
+		{"config/other.yml", false},
+
+		// Wildcard match
+		{"app.log", true},
+		{"internal/app.log", false}, // *.log doesn't match nested directories
+
+		// Folder prefix match (trailing slash handled)
+		{"internal/logger/file.go", true},
+		{"internal/logger/subdir/file.go", true},
+		{"internal/other/file.go", false},
+
+		// Recursive double star match
+		{"temp_file", true},
+		{"subdir/temp_file", true},
+		{"subdir/nested/temp_file", true},
+		{"temp_file/other", true}, // Parent is temp_file, which matches temp_*
+
+		// Pattern with ** and suffix
+		{"web/js/app.js", true},
+		{"web/js/nested/app.js", true},
+		{"web/app.js", true},
+	}
+
+	for _, tt := range tests {
+		res := sm.shouldExclude(tt.path)
+		if res != tt.expected {
+			t.Errorf("shouldExclude(%q) = %t; want %t", tt.path, res, tt.expected)
+		}
+	}
+}
+
+func TestSyncDirectory_WithExclusions(t *testing.T) {
+	tempDir := t.TempDir()
+	srcDir := filepath.Join(tempDir, "src")
+	dstDir := filepath.Join(tempDir, "dst")
+
+	// Set up source directory structure
+	_ = os.MkdirAll(filepath.Join(srcDir, "sub"), 0755)
+	_ = os.WriteFile(filepath.Join(srcDir, "file1.txt"), []byte("src1"), 0644)
+	_ = os.WriteFile(filepath.Join(srcDir, "file2.txt"), []byte("src2"), 0644)
+	_ = os.WriteFile(filepath.Join(srcDir, "sub", "keep.txt"), []byte("src-keep"), 0644)
+
+	// Set up destination directory structure
+	_ = os.MkdirAll(filepath.Join(dstDir, "sub"), 0755)
+	_ = os.WriteFile(filepath.Join(dstDir, "file1.txt"), []byte("dst1"), 0644)
+	_ = os.WriteFile(filepath.Join(dstDir, "file2.txt"), []byte("dst2"), 0644)
+	_ = os.WriteFile(filepath.Join(dstDir, "sub", "keep.txt"), []byte("dst-keep-diverged"), 0644)
+	_ = os.WriteFile(filepath.Join(dstDir, "sub", "orphan-excluded.txt"), []byte("orphan"), 0644)
+	_ = os.WriteFile(filepath.Join(dstDir, "sub", "orphan-regular.txt"), []byte("orphan"), 0644)
+
+	cfg := &config.Config{
+		OverwritePolicy: "overwrite",
+		CleanPolicy:     "clean",
+		Exclude: []string{
+			"root/sub/keep.txt",              // Exclude specific file
+			"root/sub/orphan-excluded.txt",   // Exclude orphan file from deletion
+		},
+	}
+
+	sm := NewSyncManager(cfg, nil, nil, ioWriterForTest())
+
+	overwriteAll := false
+	err := sm.syncDirectory(srcDir, dstDir, "root", &overwriteAll)
+	if err != nil {
+		t.Fatalf("syncDirectory failed: %v", err)
+	}
+
+	// Verify file1.txt was updated (not excluded)
+	f1, _ := os.ReadFile(filepath.Join(dstDir, "file1.txt"))
+	if string(f1) != "src1" {
+		t.Errorf("expected file1.txt to be overwritten with 'src1', got %q", string(f1))
+	}
+
+	// Verify sub/keep.txt was NOT updated (excluded)
+	keep, _ := os.ReadFile(filepath.Join(dstDir, "sub", "keep.txt"))
+	if string(keep) != "dst-keep-diverged" {
+		t.Errorf("expected sub/keep.txt to preserve changes and remain 'dst-keep-diverged', got %q", string(keep))
+	}
+
+	// Verify sub/orphan-excluded.txt was NOT deleted (excluded)
+	if _, err := os.Stat(filepath.Join(dstDir, "sub", "orphan-excluded.txt")); os.IsNotExist(err) {
+		t.Error("expected sub/orphan-excluded.txt to be preserved (not deleted)")
+	}
+
+	// Verify sub/orphan-regular.txt was deleted (not excluded)
+	if _, err := os.Stat(filepath.Join(dstDir, "sub", "orphan-regular.txt")); !os.IsNotExist(err) {
+		t.Error("expected sub/orphan-regular.txt to be deleted")
+	}
+}
+
+func TestHasChangesToSync_WithExclusions(t *testing.T) {
+	tempDir := t.TempDir()
+	sourceDir := filepath.Join(tempDir, "source")
+	destDir := filepath.Join(tempDir, "dest")
+
+	_ = os.MkdirAll(sourceDir, 0755)
+	_ = os.MkdirAll(destDir, 0755)
+
+	// file.txt is same, diverged.txt is different, but diverged.txt is excluded
+	_ = os.WriteFile(filepath.Join(sourceDir, "file.txt"), []byte("same"), 0644)
+	_ = os.WriteFile(filepath.Join(destDir, "file.txt"), []byte("same"), 0644)
+
+	_ = os.WriteFile(filepath.Join(sourceDir, "diverged.txt"), []byte("src-val"), 0644)
+	_ = os.WriteFile(filepath.Join(destDir, "diverged.txt"), []byte("dst-val"), 0644)
+
+	cfg := &config.Config{
+		Mappings: []config.Mapping{
+			{Source: "file.txt", Dest: "file.txt"},
+			{Source: "diverged.txt", Dest: "diverged.txt"},
+		},
+		Exclude: []string{
+			"diverged.txt",
+		},
+	}
+	sm := NewSyncManager(cfg, nil, nil, ioWriterForTest())
+
+	hasChanges, err := sm.HasChangesToSync(sourceDir, destDir)
+	if err != nil {
+		t.Fatalf("HasChangesToSync failed: %v", err)
+	}
+	if hasChanges {
+		t.Error("expected no changes to sync since the only diff is in an excluded file")
+	}
+}

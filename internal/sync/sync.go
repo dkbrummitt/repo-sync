@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -64,10 +65,11 @@ func collectWalkFiles(root string, files map[string]os.FileInfo) error {
 
 // SyncManager coordinates the sync process.
 type SyncManager struct {
-	cfg       *config.Config
-	gitClient *git.Client
-	prompter  *prompt.Prompter
-	writer    io.Writer
+	cfg              *config.Config
+	gitClient        *git.Client
+	prompter         *prompt.Prompter
+	writer           io.Writer
+	compiledExcludes []*regexp.Regexp
 }
 
 // NewSyncManager creates a SyncManager.
@@ -75,12 +77,81 @@ func NewSyncManager(cfg *config.Config, gitClient *git.Client, prompter *prompt.
 	if writer == nil {
 		writer = os.Stdout
 	}
-	return &SyncManager{
-		cfg:       cfg,
-		gitClient: gitClient,
-		prompter:  prompter,
-		writer:    writer,
+
+	var compiled []*regexp.Regexp
+	for _, pattern := range cfg.Exclude {
+		re, err := compileGlob(pattern)
+		if err != nil {
+			fmt.Fprintf(writer, "Warning: failed to compile exclude pattern %q: %v\n", pattern, err)
+			continue
+		}
+		compiled = append(compiled, re)
 	}
+
+	return &SyncManager{
+		cfg:              cfg,
+		gitClient:        gitClient,
+		prompter:         prompter,
+		writer:           writer,
+		compiledExcludes: compiled,
+	}
+}
+
+func compileGlob(pattern string) (*regexp.Regexp, error) {
+	// Normalize separators to / and clean path
+	pattern = filepath.ToSlash(filepath.Clean(pattern))
+	var buf strings.Builder
+	buf.WriteString("^")
+	i := 0
+	n := len(pattern)
+	for i < n {
+		if i+2 < n && pattern[i:i+3] == "**/" {
+			buf.WriteString("(?:.*/)?")
+			i += 3
+		} else if i+1 < n && pattern[i:i+2] == "**" {
+			buf.WriteString(".*")
+			i += 2
+		} else if pattern[i] == '*' {
+			buf.WriteString("[^/]*")
+			i++
+		} else if pattern[i] == '?' {
+			buf.WriteString(".")
+			i++
+		} else if pattern[i] == '[' || pattern[i] == ']' || pattern[i] == '\\' || pattern[i] == '^' || pattern[i] == '$' || pattern[i] == '.' || pattern[i] == '+' || pattern[i] == '|' || pattern[i] == '(' || pattern[i] == ')' || pattern[i] == '{' || pattern[i] == '}' {
+			buf.WriteByte('\\')
+			buf.WriteByte(pattern[i])
+			i++
+		} else {
+			buf.WriteByte(pattern[i])
+			i++
+		}
+	}
+	buf.WriteString("$")
+	return regexp.Compile(buf.String())
+}
+
+func (s *SyncManager) shouldExclude(relPath string) bool {
+	if len(s.compiledExcludes) == 0 {
+		return false
+	}
+
+	// Normalize path
+	relPath = filepath.ToSlash(filepath.Clean(relPath))
+
+	current := relPath
+	for current != "." && current != "/" && current != "" {
+		for _, re := range s.compiledExcludes {
+			if re.MatchString(current) {
+				return true
+			}
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			break
+		}
+		current = parent
+	}
+	return false
 }
 
 // Run executes the synchronization process.
@@ -251,6 +322,9 @@ func (s *SyncManager) runRemote() error {
 
 func (s *SyncManager) syncMappings(sourceRoot, destRoot string, overwriteAll *bool) error {
 	for _, m := range s.cfg.Mappings {
+		if s.shouldExclude(m.Dest) {
+			continue
+		}
 		srcPath := filepath.Join(sourceRoot, m.Source)
 		dstPath := filepath.Join(destRoot, m.Dest)
 
@@ -304,6 +378,9 @@ func (s *SyncManager) syncMappings(sourceRoot, destRoot string, overwriteAll *bo
 
 // syncFile syncs a single file.
 func (s *SyncManager) syncFile(src, dst, relDest string, overwriteAll *bool) error {
+	if s.shouldExclude(relDest) {
+		return nil
+	}
 	srcInfo, err := os.Lstat(src)
 	if err != nil {
 		return err
@@ -402,6 +479,10 @@ func (s *SyncManager) syncDirectory(srcDir, dstDir, relDest string, overwriteAll
 		dstPath := filepath.Join(dstDir, rel)
 		mappingRelDest := filepath.Join(relDest, rel)
 
+		if s.shouldExclude(mappingRelDest) {
+			continue
+		}
+
 		if info.IsDir() {
 			err = os.MkdirAll(dstPath, 0755)
 			if err != nil {
@@ -437,10 +518,14 @@ func (s *SyncManager) syncDirectory(srcDir, dstDir, relDest string, overwriteAll
 			continue
 		}
 
+		mappingRelDest := filepath.Join(relDest, rel)
+		if s.shouldExclude(mappingRelDest) {
+			continue
+		}
+
 		if _, exists := srcFiles[rel]; !exists {
 			info := dstFiles[rel]
 			dstPath := filepath.Join(dstDir, rel)
-			mappingRelDest := filepath.Join(relDest, rel)
 
 			shouldDelete := false
 			policy := s.cfg.CleanPolicy
@@ -562,6 +647,9 @@ func getFileTypeLabel(isDir bool) string {
 // HasChangesToSync checks if there are any differences between the source and destination repositories according to mappings.
 func (s *SyncManager) HasChangesToSync(sourceDir, destDir string) (bool, error) {
 	for _, m := range s.cfg.Mappings {
+		if s.shouldExclude(m.Dest) {
+			continue
+		}
 		srcPath := filepath.Join(sourceDir, m.Source)
 		dstPath := filepath.Join(destDir, m.Dest)
 
@@ -596,6 +684,10 @@ func (s *SyncManager) HasChangesToSync(sourceDir, destDir string) (bool, error) 
 				if info.IsDir() {
 					continue
 				}
+				mappingRelDest := filepath.Join(m.Dest, rel)
+				if s.shouldExclude(mappingRelDest) {
+					continue
+				}
 				dstFilePath := filepath.Join(dstPath, rel)
 				_, err := os.Stat(dstFilePath)
 				if err != nil {
@@ -614,6 +706,10 @@ func (s *SyncManager) HasChangesToSync(sourceDir, destDir string) (bool, error) 
 			}
 
 			for rel := range dstFiles {
+				mappingRelDest := filepath.Join(m.Dest, rel)
+				if s.shouldExclude(mappingRelDest) {
+					continue
+				}
 				if _, exists := srcFiles[rel]; !exists {
 					return true, nil
 				}

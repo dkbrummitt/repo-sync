@@ -18,6 +18,9 @@ dest_branch: "master"
 commit_message: "sync content"
 overwrite_policy: "skip"
 clean_policy: "clean"
+exclude:
+  - "config/*.json"
+  - "**/local_override.*"
 mappings:
   - source: "src/"
     dest: "imported-src/"
@@ -48,6 +51,9 @@ mappings:
 	}
 	if cfg.CleanPolicy != "clean" {
 		t.Errorf("expected clean_policy to be clean, got %q", cfg.CleanPolicy)
+	}
+	if len(cfg.Exclude) != 2 || cfg.Exclude[0] != "config/*.json" || cfg.Exclude[1] != "**/local_override.*" {
+		t.Errorf("unexpected exclude list: %v", cfg.Exclude)
 	}
 	if len(cfg.Mappings) != 2 {
 		t.Errorf("expected 2 mappings, got %d", len(cfg.Mappings))
@@ -118,7 +124,7 @@ func TestMergeFlags(t *testing.T) {
 		CleanPolicy:     "prompt",
 	}
 
-	err := MergeFlags(cfg, "", "main", "", "git@github.com:new/dest.git", "", "", "custom sync", "skip", "clean", false, false, true, true, "a:b")
+	err := MergeFlags(cfg, "", "main", "", "git@github.com:new/dest.git", "", "", "custom sync", "skip", "clean", false, false, true, true, "a:b", "exclude1,exclude2")
 	if err != nil {
 		t.Fatalf("failed to merge flags: %v", err)
 	}
@@ -146,6 +152,9 @@ func TestMergeFlags(t *testing.T) {
 	if cfg.CleanPolicy != "clean" {
 		t.Errorf("expected clean_policy to be clean, got %q", cfg.CleanPolicy)
 	}
+	if len(cfg.Exclude) != 2 || cfg.Exclude[0] != "exclude1" || cfg.Exclude[1] != "exclude2" {
+		t.Errorf("expected excludes to be overridden, got %v", cfg.Exclude)
+	}
 	if len(cfg.Mappings) != 1 || cfg.Mappings[0].Source != "a" || cfg.Mappings[0].Dest != "b" {
 		t.Errorf("expected mappings to be overridden, got %+v", cfg.Mappings)
 	}
@@ -155,7 +164,7 @@ func TestMergeFlags(t *testing.T) {
 		OverwritePolicy: "prompt",
 		CleanPolicy:     "prompt",
 	}
-	err = MergeFlags(cfg2, "", "", "", "", "", "", "", "", "", false, true, false, false, "")
+	err = MergeFlags(cfg2, "", "", "", "", "", "", "", "", "", false, true, false, false, "", "")
 	if err != nil {
 		t.Fatalf("failed to merge: %v", err)
 	}
@@ -266,5 +275,42 @@ func TestValidateInvalidMode(t *testing.T) {
 
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("expected error for invalid mode")
+	}
+}
+
+func TestParseExcludes(t *testing.T) {
+	tests := []struct {
+		input    string
+		expected []string
+	}{
+		{
+			input:    "config/*.json,**/local_override.*",
+			expected: []string{"config/*.json", "**/local_override.*"},
+		},
+		{
+			input:    "  single-item  ",
+			expected: []string{"single-item"},
+		},
+		{
+			input:    "",
+			expected: nil,
+		},
+		{
+			input:    "  ,  item1,  , item2 ",
+			expected: []string{"item1", "item2"},
+		},
+	}
+
+	for _, tt := range tests {
+		res := ParseExcludes(tt.input)
+		if len(res) != len(tt.expected) {
+			t.Errorf("ParseExcludes(%q) length mismatch: expected %d, got %d", tt.input, len(tt.expected), len(res))
+			continue
+		}
+		for i := range res {
+			if res[i] != tt.expected[i] {
+				t.Errorf("ParseExcludes(%q) mismatch at index %d: expected %q, got %q", tt.input, i, tt.expected[i], res[i])
+			}
+		}
 	}
 }
