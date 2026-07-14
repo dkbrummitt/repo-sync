@@ -1,0 +1,35 @@
+# Examples: Automated CI/CD Non-Interactive Sync Configuration
+# Use case: Running nightly or triggered sync jobs in GitHub Actions or GitLab CI.
+# This mode runs entirely without terminal prompts, automatically overwriting files
+# and keeping orphaned files (to avoid accidental deletions in production-bound branches).
+
+mode: remote
+source_repo: "git@github.com:example-org/upstream-library.git"
+source_branch: "main"
+
+dest_repo: "git@github.com:example-org/downstream-app.git"
+dest_branch: "main"
+
+# In non-interactive mode, these policies govern the default automated behavior
+overwrite_policy: "overwrite"
+clean_policy: "keep"
+
+# Tell the tool to run without prompt inputs
+non_interactive: true
+
+# Commit settings for automated commits
+commit_message: "chore(sync): automated sync from upstream-library"
+no_gpg_sign: true # Avoid blocking pipeline on missing GPG keys
+
+# Push directly to the destination branch (e.g. main) without opening a PR branch
+direct_push: true
+
+# Mapped directories and files
+mappings:
+  - source: "pkg/sdk/"
+    dest: "vendor/sdk/"
+
+# Exclude development files
+exclude:
+  - "**/*.log"
+  - "vendor/sdk/test_suite/"

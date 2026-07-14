@@ -1,0 +1,38 @@
+# Examples: Interactive Remote Sync Configuration
+# Use case: Manually pulling upstream updates into a downstream development branch.
+# This mode prompts the user before overwriting existing files or deleting orphaned files,
+# and pushes the result to a unique branch on the destination repository.
+
+mode: remote
+source_repo: "git@github.com:example-org/upstream-library.git"
+source_branch: "main"
+
+dest_repo: "git@github.com:example-org/downstream-app.git"
+dest_branch: "develop"
+
+# If a destination file differs, prompt (yes/no/all)
+overwrite_policy: "prompt"
+
+# If a file exists in dest but not in source, prompt (yes/no)
+clean_policy: "prompt"
+
+# Custom commit message to help identify source commit in git logs
+commit_message: "sync: pull latest tools from upstream-library@main"
+
+# Exclude signing commits if not required locally
+no_gpg_sign: false
+
+# Creates a PR branch (default) instead of pushing directly to base branch
+direct_push: false
+
+# Mapped directories and files (source:dest)
+mappings:
+  - source: "shared-utils/math/"
+    dest: "src/utils/math/"
+  - source: "configs/global-defaults.json"
+    dest: "config/defaults.json"
+
+# Exclude localized files from syncing
+exclude:
+  - "src/utils/math/local_config.go"
+  - "**/temp_*"

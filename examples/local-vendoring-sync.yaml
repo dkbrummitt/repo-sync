@@ -1,0 +1,27 @@
+# Examples: Local Filesystem Vendoring Sync Configuration
+# Use case: Synchronizing directories between sibling folders on a local machine
+# without making remote clones, commits, or pushes. Useful for local testing
+# and monorepos before manual staging.
+
+mode: local
+source_dir: "../upstream-library"
+dest_dir: "."
+
+# Automatically overwrite local changes and clean up deleted files
+overwrite_policy: "overwrite"
+clean_policy: "clean"
+
+# Disable prompts for quick local execution
+non_interactive: true
+
+# Mapped directories
+mappings:
+  - source: "pkg/core/"
+    dest: "pkg/core/"
+  - source: "README.md"
+    dest: "UPSTREAM-README.md"
+
+# Exclude local build targets and logs
+exclude:
+  - "pkg/core/build_output/"
+  - "**/.DS_Store"

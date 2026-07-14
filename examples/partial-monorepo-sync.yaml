@@ -1,0 +1,27 @@
+# Examples: Partial Monorepo Sync Configuration
+# Use case: Selectively pulling shared code from a monorepo while ignoring
+# private/large subfolders and specific development environment configs.
+
+mode: remote
+source_repo: "git@github.com:example-org/monorepo.git"
+source_branch: "main"
+
+dest_repo: "git@github.com:example-org/microservice-app.git"
+dest_branch: "main"
+
+# Automatically skip overwriting any custom modifications made in the app
+overwrite_policy: "skip"
+clean_policy: "keep"
+
+# Selective file and directory mappings
+mappings:
+  - source: "packages/common-auth/"
+    dest: "internal/auth/"
+  - source: "packages/common-logger/"
+    dest: "internal/logger/"
+
+# Excludes sensitive environment overrides and local workspace settings
+exclude:
+  - "internal/auth/.env*"
+  - "**/node_modules/"
+  - "**/.vscode/"
